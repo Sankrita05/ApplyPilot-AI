@@ -62,3 +62,20 @@ class ApplicationCreate(BaseModel):
 class PrepareApplication(BaseModel):
     tailored_resume_id: UUID
     cover_letter_id: UUID | None = None
+
+
+class ApprovalConfirm(BaseModel):
+    snapshot_hash: str = Field(pattern="^[a-f0-9]{64}$")
+    confirm: Literal[True]
+
+
+class ApplicationStatusUpdate(BaseModel):
+    status: Literal["shortlisted", "resume_generated", "application_prepared", "awaiting_approval",
+                    "submitted", "under_review", "interview", "assessment", "rejected", "offer",
+                    "withdrawn", "failed"]
+    note: str | None = Field(default=None, max_length=2000)
+    submission_evidence: str | None = Field(default=None, max_length=2000)
+
+
+class NotificationRead(BaseModel):
+    read: bool = True

@@ -3,7 +3,7 @@ import { Activity, ArrowUpRight, BriefcaseBusiness, FileCheck2, FileText, Search
 const links = [
   ["Overview", "/", Activity], ["Discover Jobs", "/jobs", Search], ["Recommended Jobs", null, Target],
   ["Resume Studio", null, FileText], ["Cover Letter Studio", null, FileCheck2],
-  ["Application Automation", null, Sparkles], ["Application Tracker", null, BriefcaseBusiness],
+  ["Application Automation", null, Sparkles], ["Application Tracker", "/tracker", BriefcaseBusiness],
   ["Analytics", null, Activity], ["Profile & Preferences", "/profile", UserRound], ["Settings", null, ShieldCheck],
 ] as const;
 

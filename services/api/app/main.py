@@ -17,10 +17,11 @@ from app.core import settings
 from app.db import get_db
 from app.intelligence import calculate_match, extract_job_requirements
 from app.automation import inspect_and_prepare, provider_for_url
+from app.approvals import snapshot_fingerprint
 from app.generation import draft_answer, make_cover_letter, tailor_text, write_docx, write_latex, write_pdf
-from app.job_schemas import AnswerEdit, ApplicationCreate, CandidateSkillsPatch, GenerateAnswers, GenerateDocuments, JobImport, JobSourceCreate, PrepareApplication
+from app.job_schemas import AnswerEdit, ApplicationCreate, ApplicationStatusUpdate, ApprovalConfirm, CandidateSkillsPatch, GenerateAnswers, GenerateDocuments, JobImport, JobSourceCreate, NotificationRead, PrepareApplication
 from app.job_sources import ADAPTERS, JobSourceError
-from app.models import Application, ApplicationAnswer, ApplicationEvent, AutomationTask, BrowserSession, CandidateProfile, CoverLetter, Job, JobMatchScore, JobSource, Resume, TailoredResume, User
+from app.models import ApprovalRequest, Application, ApplicationAnswer, ApplicationEvent, AutomationTask, BrowserSession, CandidateProfile, CoverLetter, Job, JobMatchScore, JobSource, Notification, Resume, TailoredResume, User
 from app.schemas import Credentials, ProfileOut, ProfilePatch, TokenOut, UserOut
 from app.security import current_user, encode_token, password_hash
 
@@ -441,6 +442,9 @@ def create_application(payload: ApplicationCreate, user: User = Depends(current_
     db.add(application)
     db.flush()
     db.add(ApplicationEvent(application_id=application.id, event_type="application_created", details={"mode": "prepare"}))
+    db.add(Notification(user_id=user.id, kind="application_created", title="Application added",
+                       message=f"Tracking started for {job.title} at {job.company}.",
+                       payload={"application_id": str(application.id)}))
     db.commit()
     db.refresh(application)
     return {"id": str(application.id), "job_id": str(job.id), "status": application.status, "mode": application.mode}
@@ -455,7 +459,9 @@ def list_applications(user: User = Depends(current_user), db: Session = Depends(
         result.append({"id": str(application.id), "job_id": str(application.job_id),
             "company": job.company if job else "", "title": job.title if job else "",
             "status": application.status, "mode": application.mode,
-            "updated_at": application.updated_at.isoformat()})
+            "updated_at": application.updated_at.isoformat(),
+            "submitted_at": application.submitted_at.isoformat() if application.submitted_at else None,
+            "submission_evidence": application.submission_evidence})
     return {"items": result}
 
 
@@ -517,10 +523,17 @@ async def prepare_application(application_id: uuid.UUID, payload: PrepareApplica
     application.cover_letter_id = cover_letter.id if cover_letter else None
     application.status = "application_prepared" if result["state"] == "ready_for_review" else "awaiting_human"
     application.form_snapshot = result
+    for prior_approval in db.scalars(select(ApprovalRequest).where(ApprovalRequest.application_id == application.id,
+            ApprovalRequest.consumed_at.is_(None), ApprovalRequest.invalidated_at.is_(None))).all():
+        prior_approval.invalidated_at = datetime.now(timezone.utc)
     db.add(ApplicationEvent(application_id=application.id,
         event_type="application_prepared" if application.status == "application_prepared" else "human_assistance_required",
         details={"automation_task_id": str(task.id), "state": task.state,
                  "submission_performed": False, "error_code": task.error_code}))
+    db.add(Notification(user_id=user.id, kind="application_prepared", title="Application preparation finished",
+                       message=f"{job.title} at {job.company} is ready for review." if application.status == "application_prepared"
+                               else f"{job.title} at {job.company} needs your attention.",
+                       payload={"application_id": str(application.id), "status": application.status}))
     db.commit()
     return {"application_id": str(application.id), "task_id": str(task.id), "status": application.status,
             "task_state": task.state, "preview": result,
@@ -533,11 +546,27 @@ def application_preview(application_id: uuid.UUID, user: User = Depends(current_
     application = db.scalar(select(Application).where(Application.id == application_id, Application.user_id == user.id))
     if not application:
         raise HTTPException(status_code=404, detail="Application not found")
+    job = db.get(Job, application.job_id)
+    tailored = db.scalar(select(TailoredResume).where(TailoredResume.id == application.tailored_resume_id,
+                                                       TailoredResume.user_id == user.id)) if application.tailored_resume_id else None
+    letter = db.scalar(select(CoverLetter).where(CoverLetter.id == application.cover_letter_id,
+                                                  CoverLetter.user_id == user.id)) if application.cover_letter_id else None
     tasks = db.scalars(select(AutomationTask).where(AutomationTask.application_id == application.id)
                        .order_by(AutomationTask.created_at.desc())).all()
-    job = db.get(Job, application.job_id)
-    return {"id": str(application.id), "job": {"id": str(job.id), "company": job.company,
-            "title": job.title, "url": job.url} if job else None,
+    profile = db.scalar(select(CandidateProfile).where(CandidateProfile.user_id == user.id))
+    package = {"application_id": str(application.id),
+            "job": {"id": str(job.id), "company": job.company, "title": job.title, "url": job.url} if job else None,
+            "candidate_profile_version": profile.profile_version if profile else None,
+            "verified_fields": profile.verified_fields if profile else {},
+            "documents": {"resume": {"id": str(tailored.id), "content_hash": tailored.content_hash,
+                                      "download_path": f"/api/v1/documents/resumes/{tailored.id}/pdf"} if tailored else None,
+                          "cover_letter": {"id": str(letter.id), "content": letter.content, "tone": letter.tone,
+                                           "uploaded_to_application": False} if letter else None},
+            "form": application.form_snapshot or {}, "submission_performed": False}
+    latest_approval = db.scalar(select(ApprovalRequest).where(ApprovalRequest.application_id == application.id)
+                                .order_by(ApprovalRequest.requested_at.desc()))
+    return {"id": str(application.id), "job": package["job"], "package": package,
+            "preview_hash": snapshot_fingerprint(package),
             "status": application.status, "mode": application.mode,
             "tailored_resume_id": str(application.tailored_resume_id) if application.tailored_resume_id else None,
             "cover_letter_id": str(application.cover_letter_id) if application.cover_letter_id else None,
@@ -545,6 +574,9 @@ def application_preview(application_id: uuid.UUID, user: User = Depends(current_
             "tasks": [{"id": str(task.id), "state": task.state, "error_code": task.error_code,
                        "checkpoint": task.checkpoint, "screenshot_available": bool(task.screenshot_key),
                        "created_at": task.created_at.isoformat()} for task in tasks],
+            "approval": {"id": str(latest_approval.id), "snapshot_hash": latest_approval.snapshot_hash,
+                         "approved_at": latest_approval.approved_at.isoformat() if latest_approval.approved_at else None,
+                         "expires_at": latest_approval.expires_at.isoformat()} if latest_approval else None,
             "submission_performed": False}
 
 
@@ -561,3 +593,109 @@ def application_screenshot(application_id: uuid.UUID, user: User = Depends(curre
     if settings.upload_dir.resolve() not in path.parents or not path.is_file():
         raise HTTPException(status_code=404, detail="Application screenshot not found")
     return FileResponse(path, media_type="image/png", filename="application-preview.png")
+
+
+@app.post("/api/v1/applications/{application_id}/approval")
+def approve_application(application_id: uuid.UUID, payload: ApprovalConfirm,
+                        user: User = Depends(current_user), db: Session = Depends(get_db)):
+    application = db.scalar(select(Application).where(Application.id == application_id, Application.user_id == user.id))
+    if not application:
+        raise HTTPException(status_code=404, detail="Application not found")
+    if application.status != "application_prepared":
+        raise HTTPException(status_code=409, detail="Only a prepared application can be approved")
+    task = db.scalar(select(AutomationTask).where(AutomationTask.application_id == application.id)
+                     .order_by(AutomationTask.created_at.desc()))
+    if not task or task.state != "ready_for_review" or task.form_snapshot.get("required_missing"):
+        raise HTTPException(status_code=422, detail="Resolve required fields and prepare the form successfully before approval")
+    preview = application_preview(application_id, user, db)
+    if payload.snapshot_hash != preview["preview_hash"]:
+        raise HTTPException(status_code=409, detail="Application details changed. Review the latest preview and confirm again")
+    now = datetime.now(timezone.utc)
+    for old in db.scalars(select(ApprovalRequest).where(ApprovalRequest.application_id == application.id,
+            ApprovalRequest.consumed_at.is_(None), ApprovalRequest.invalidated_at.is_(None))).all():
+        old.invalidated_at = now
+    approval = ApprovalRequest(application_id=application.id, snapshot_hash=preview["preview_hash"],
+        snapshot=preview["package"], requested_at=now, expires_at=now + timedelta(minutes=15), approved_at=now)
+    db.add(approval)
+    db.flush()
+    db.add(ApplicationEvent(application_id=application.id, event_type="application_approved",
+        details={"approval_id": str(approval.id), "snapshot_hash": preview["preview_hash"],
+                 "expires_at": (now + timedelta(minutes=15)).isoformat(), "submission_performed": False}))
+    db.add(Notification(user_id=user.id, kind="application_approved", title="Application approved",
+        message=f"Your approval for {preview['job']['title']} at {preview['job']['company']} is recorded for 15 minutes.",
+        payload={"application_id": str(application.id), "approval_id": str(approval.id)}))
+    db.commit()
+    return {"approval_id": str(approval.id), "approved_at": now.isoformat(),
+            "expires_at": approval.expires_at.isoformat(), "snapshot_hash": approval.snapshot_hash,
+            "submission_performed": False,
+            "message": "Approval recorded. Complete submission on the employer's site and record its confirmation here."}
+
+
+@app.patch("/api/v1/applications/{application_id}")
+def update_application_status(application_id: uuid.UUID, payload: ApplicationStatusUpdate,
+                              user: User = Depends(current_user), db: Session = Depends(get_db)):
+    application = db.scalar(select(Application).where(Application.id == application_id, Application.user_id == user.id))
+    if not application:
+        raise HTTPException(status_code=404, detail="Application not found")
+    old_status = application.status
+    now = datetime.now(timezone.utc)
+    if payload.status == "submitted":
+        if old_status not in {"application_prepared", "awaiting_approval"}:
+            raise HTTPException(status_code=409, detail="Only a prepared application can be recorded as submitted")
+        if not payload.submission_evidence or len(payload.submission_evidence.strip()) < 8:
+            raise HTTPException(status_code=422, detail="Provide confirmation evidence such as a confirmation number or message")
+        approval = db.scalar(select(ApprovalRequest).where(ApprovalRequest.application_id == application.id,
+            ApprovalRequest.approved_at.is_not(None), ApprovalRequest.consumed_at.is_(None),
+            ApprovalRequest.invalidated_at.is_(None), ApprovalRequest.expires_at > now)
+            .order_by(ApprovalRequest.approved_at.desc()))
+        current_preview = application_preview(application_id, user, db)
+        if not approval or approval.snapshot_hash != current_preview["preview_hash"]:
+            raise HTTPException(status_code=409, detail="A current approval for this exact application preview is required")
+        approval.consumed_at = now
+        application.submitted_at = now
+        application.submission_evidence = {"source": "candidate_reported", "details": payload.submission_evidence.strip()}
+    application.status = payload.status
+    event_details = {"note": payload.note, "actor": "candidate"}
+    if payload.status == "submitted":
+        event_details.update({"evidence_source": "candidate_reported", "evidence": application.submission_evidence})
+    db.add(ApplicationEvent(application_id=application.id, event_type="status_changed",
+        details={"from": old_status, "to": payload.status, **event_details}))
+    job = db.get(Job, application.job_id)
+    db.add(Notification(user_id=user.id, kind="application_status", title="Application status updated",
+        message=f"{job.title if job else 'Application'}: {payload.status.replace('_', ' ')}.",
+        payload={"application_id": str(application.id), "status": payload.status}))
+    db.commit()
+    return {"id": str(application.id), "status": application.status,
+            "submitted_at": application.submitted_at.isoformat() if application.submitted_at else None,
+            "submission_evidence": application.submission_evidence}
+
+
+@app.get("/api/v1/applications/{application_id}/events")
+def application_events(application_id: uuid.UUID, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    application = db.scalar(select(Application).where(Application.id == application_id, Application.user_id == user.id))
+    if not application:
+        raise HTTPException(status_code=404, detail="Application not found")
+    rows = db.scalars(select(ApplicationEvent).where(ApplicationEvent.application_id == application.id)
+                      .order_by(ApplicationEvent.created_at.desc())).all()
+    return {"items": [{"id": str(row.id), "event_type": row.event_type, "details": row.details,
+                        "created_at": row.created_at.isoformat()} for row in rows]}
+
+
+@app.get("/api/v1/notifications")
+def list_notifications(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    rows = db.scalars(select(Notification).where(Notification.user_id == user.id)
+                      .order_by(Notification.created_at.desc()).limit(100)).all()
+    return {"items": [{"id": str(row.id), "kind": row.kind, "title": row.title, "message": row.message,
+                        "payload": row.payload, "read_at": row.read_at.isoformat() if row.read_at else None,
+                        "created_at": row.created_at.isoformat()} for row in rows]}
+
+
+@app.patch("/api/v1/notifications/{notification_id}")
+def mark_notification(notification_id: uuid.UUID, payload: NotificationRead,
+                       user: User = Depends(current_user), db: Session = Depends(get_db)):
+    item = db.scalar(select(Notification).where(Notification.id == notification_id, Notification.user_id == user.id))
+    if not item:
+        raise HTTPException(status_code=404, detail="Notification not found")
+    item.read_at = datetime.now(timezone.utc) if payload.read else None
+    db.commit()
+    return {"id": str(item.id), "read_at": item.read_at.isoformat() if item.read_at else None}

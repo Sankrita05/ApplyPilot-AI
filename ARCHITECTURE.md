@@ -64,12 +64,12 @@ All identifiers are UUID; mutable records have `created_at`/`updated_at` UTC tim
 | `tailored_resumes` | user_id, job_id, source_resume_version_id, artifact keys (PDF/DOCX/LaTeX), comparison JSONB, content hash |
 | `cover_letters` | user_id, job_id, source profile/resume version, content, tone, provenance JSONB |
 | `application_answers` | user_id, job_id, application_id nullable FK, question, answer, source facts JSONB, verified_by_user_at |
-| `applications` | user_id, job_id, status enum, tailored_resume_id, cover_letter_id, submitted_at, evidence key, follow_up_at; unique(user_id, job_id) by default |
+| `applications` | user_id, job_id, status, tailored_resume_id, cover_letter_id, submitted_at, candidate-reported submission evidence; unique(user_id, job_id) by default |
 | `application_events` | application_id, actor, event_type, from/to status, details JSONB, created_at |
 | `browser_sessions` | application_id unique, ATS origin, encrypted Playwright storage state, expiry; no raw auth state in DB |
 | `automation_tasks` | application_id, state, retry_count, checkpoint JSONB, error_code, timestamps |
-| `approval_requests` | application_id, snapshot_hash, snapshot JSONB, requested_at, expires_at, approved_at, consumed_at; one unconsumed approval per application |
-| `notifications` | user_id, kind, payload JSONB, read_at, created_at |
+| `approval_requests` | application_id, snapshot_hash, immutable snapshot JSONB, requested_at, expires_at, approved_at, consumed_at, invalidated_at |
+| `notifications` | user_id, kind, title, message, payload JSONB, read_at, created_at |
 | `audit_logs` | user_id nullable, actor, action, target, redacted details JSONB, created_at |
 
 File bytes live in private object storage/local development storage, never public paths. Browser state is encrypted at rest and isolated by user. Secrets are injected from environment/secret manager and never placed in source or database plaintext.
@@ -99,8 +99,9 @@ File bytes live in private object storage/local development storage, never publi
 | `POST /applications/{id}/prepare` | Populate supported form and save answers; stops at review boundary |
 | `GET /applications/{id}/preview` | Complete snapshot, documents, answers, validation and warnings |
 | `POST /applications/{id}/approval` | `{snapshot_hash,confirm:true}` → approval record; fresh and hash-bound |
-| `POST /applications/{id}/submit` | `{approval_id}` → submit once only if hash unchanged and validations pass; evidence required |
-| `GET /applications` / `PATCH /applications/{id}` | Track/list; status changes are evented and audited |
+| `GET /applications/{id}/events` | Application activity timeline, owner-scoped |
+| `GET /applications` / `PATCH /applications/{id}` | Track/list; status changes are evented; marking submitted requires a current approval and candidate-reported confirmation evidence |
+| `GET /notifications` / `PATCH /notifications/{id}` | List owner-scoped in-app notifications and mark read |
 | `GET /analytics/summary` | Date-filtered counts, funnel, conversion, skill gaps |
 
 All errors use `{error:{code,message,request_id,details?}}`; list endpoints use `{items,next_cursor}`. Writes are owner-scoped, validated, rate-limited, and audited. OpenAPI is the source of generated frontend types.
@@ -119,8 +120,8 @@ PostgreSQL + pgvector (optional at first), Redis + Celery, private object storag
 2. **Intelligence (in progress):** manual job import and owner-scoped deduplication, deterministic job skill/experience extraction, literal overlap matching, eligibility review warnings, persisted explanations, initial import/match UI and tests. Remaining: structured resume parse review, richer requirement extraction, configurable weights, semantic retrieval.
 3. **Generation (initial slice implemented):** job-linked resume drafts, provenance-aware cover letters and answers, DOCX/PDF/LaTeX artifacts, and comparison reports. Resume wording stays unchanged; recognized sections may be reordered using literal job keyword overlap. Remaining: verified structured resume facts, richer factual validation, answer editing/verification, cover-letter file export, and LLM-backed rewriting.
 4. **Discovery (in progress):** manual import, owner-scoped source registry, published Greenhouse and Lever adapters, bounded fetches, external-ID deduplication, manual-import reconciliation, local search filters, and closed/last-seen tracking after complete syncs. Remaining: configurable preferences, background scheduling/retries, other official sources, and Ashby through a dedicated partner or explicit authorization.
-5. **Automation (initial prepare-only slice implemented):** supported HTTPS ATS host guard (Greenhouse, Lever, Ashby, Workday), verified identity field mapping, tailored resume upload, required-field checks, screenshots, encrypted browser state, and persisted task checkpoints. It stops for unsupported redirects, verification gates, required unknown fields, and unsupported controls. There is deliberately no submit endpoint in this phase. Remaining: background worker, richer ATS-specific adapters, candidate-provided answer mapping, review UI completeness, and explicit approval plus evidence-backed submission.
-6. **Approval and tracking:** immutable preview/hash, explicit approval gate, evidence-backed submit transition, duplicate prevention, event timeline, notifications.
+5. **Automation (initial prepare-only slice implemented):** supported HTTPS ATS host guard (Greenhouse, Lever, Ashby, Workday), verified identity field mapping, tailored resume upload, required-field checks, screenshots, encrypted browser state, and persisted task checkpoints. It stops for unsupported redirects, verification gates, required unknown fields, and unsupported controls. Remaining: background worker, richer ATS-specific adapters, candidate-provided answer mapping, and a supported final-form submission runner.
+6. **Approval and tracking (initial slice implemented):** immutable hash-bound preview, explicit per-application approval with a 15-minute expiry, owner-scoped tracker and event history, in-app notifications, duplicate prevention, and submission status only after current approval plus candidate-reported confirmation evidence. This release does not click the employer's final submit control; external submission remains a candidate action and is labeled accordingly.
 7. **Analytics and production readiness:** charts, audit/security review, rate limiting, CI, monitoring, backups, deployment and end-to-end verification.
 
 Each phase ships only verified behavior. Provider-dependent functions report “not configured” rather than returning dummy data. Tests are added for domain rules, API ownership, migrations, generation provenance, automation stop conditions, approval freshness and status transitions.

@@ -6,6 +6,7 @@ from app.intelligence import calculate_match, extract_job_requirements
 from app.generation import draft_answer, make_cover_letter, tailor_text, write_latex, write_pdf
 from app.job_sources import _provider_http_error, parse_greenhouse, parse_lever
 from app.automation import detect_human_gate, map_candidate_fact, provider_for_url
+from app.approvals import snapshot_fingerprint
 
 
 class RequirementExtractionTests(unittest.TestCase):
@@ -130,6 +131,15 @@ class AutomationSafetyTests(unittest.TestCase):
         self.assertEqual(detect_human_gate("Verify you are human", False, []), "verification_required")
         self.assertEqual(detect_human_gate("Enter your verification code", False, []), "mfa_required")
         self.assertEqual(detect_human_gate("Please sign in", False, []), "authentication_required")
+
+
+class ApprovalFingerprintTests(unittest.TestCase):
+    def test_snapshot_fingerprint_is_stable_across_key_order(self):
+        self.assertEqual(snapshot_fingerprint({"a": 1, "b": {"x": 2}}),
+                         snapshot_fingerprint({"b": {"x": 2}, "a": 1}))
+
+    def test_snapshot_fingerprint_changes_when_details_change(self):
+        self.assertNotEqual(snapshot_fingerprint({"answer": "first"}), snapshot_fingerprint({"answer": "edited"}))
 
 
 if __name__ == "__main__":
