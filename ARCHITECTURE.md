@@ -57,7 +57,7 @@ All identifiers are UUID; mutable records have `created_at`/`updated_at` UTC tim
 | `candidate_projects` | user_id, title, description, skills JSONB, evidence/source, verified |
 | `job_search_preferences` | user_id, query terms, locations, work modes, filters, weights JSONB |
 | `job_sources` | kind, configuration reference, enabled; secrets stored in secret manager |
-| `jobs` | source_id, external_id nullable, canonical company/title/location/url, description, posted_at; unique(source_id, external_id) when external id exists; dedupe fingerprint index |
+| `jobs` | source_id, external_id nullable, canonical company/title/location/url, description, posted_at, open/last-seen state; unique(source_id, external_id) when external id exists; partial manual dedupe index |
 | `job_descriptions` | job_id unique, structured_data JSONB, raw_text, parser_version |
 | `job_skills` | job_id, normalized_name, requirement_type; unique(job_id, normalized_name, requirement_type) |
 | `job_match_scores` | user_id, job_id, score 0–100, components JSONB, warnings JSONB, algorithm_version; unique(user_id, job_id, algorithm_version) |
@@ -84,11 +84,17 @@ File bytes live in private object storage/local development storage, never publi
 | `POST /resumes` | multipart PDF/DOCX/TXT → resume id + parse status |
 | `GET /resumes/{id}` | Metadata, parsed extraction, verification flags; owner scoped |
 | `POST /jobs/import` | `{url?,description?,company?,title?}` → canonical job; manual import allowed |
+| `POST /job-sources` | `{provider,board_token,display_name,region}` → connect an owned Greenhouse or Lever public board |
+| `GET /job-sources` / `POST /job-sources/{id}/sync` | List connected boards; fetch published postings and upsert/deduplicate canonical jobs |
 | `GET /jobs` | Filters, paging, saved/discovered state and match summary |
 | `GET /jobs/{id}` | Structured description, matched/missing skills, eligibility reasons |
 | `POST /jobs/{id}/match` | Recompute match from current verified profile and configured weights |
 | `PATCH /profile/skills` | `{skills:[...]}` → save user-entered skill statements; returned as unverified user input |
 | `POST /jobs/{id}/documents` | `{resume_id,tone}` → tailored resume + cover letter task/result |
+| `GET /jobs/{id}/documents` | List job-linked resume and cover letter versions, provenance, and comparison reports |
+| `GET /documents/resumes/{id}/{format}` | Owner-scoped DOCX, PDF, or LaTeX download |
+| `POST /jobs/{id}/answers` | `{questions?}` → persisted answer drafts; unsupported or unknown personal questions are left blank and flagged |
+| `PATCH /answers/{id}` | `{answer,verified}` → edit an owned draft and record candidate verification time |
 | `POST /applications` | `{job_id,mode}` → idempotent application record; no submission |
 | `POST /applications/{id}/prepare` | Populate supported form and save answers; stops at review boundary |
 | `GET /applications/{id}/preview` | Complete snapshot, documents, answers, validation and warnings |
@@ -105,14 +111,14 @@ Default weighted score: skills 30%, experience 20%, project relevance 15%, educa
 
 ## External dependencies
 
-PostgreSQL + pgvector (optional at first), Redis + Celery, private object storage, OpenAI-compatible model API (optional; local deterministic paths remain), Playwright browser workers, PyMuPDF/python-docx, Next.js/TypeScript/Tailwind, Docker Compose. Greenhouse/Lever/Ashby adapters use public/authorised endpoints where available. Provider credentials are optional configuration and never required for manual import/profile flows.
+PostgreSQL + pgvector (optional at first), Redis + Celery, private object storage, OpenAI-compatible model API (optional; local deterministic paths remain), Playwright browser workers, PyMuPDF/python-docx, httpx, Next.js/TypeScript/Tailwind, Docker Compose. The current discovery adapters call Greenhouse's public jobs endpoint with descriptions and Lever's public published postings endpoint. Greenhouse documents possible rate limits, so sync is user-triggered and locally throttled. Ashby documents a public postings feed for building an organization's own careers page, while its integration guidance says it does not support tools that aggregate postings from that feed; ApplyPilot therefore does not use it for cross-company discovery without a dedicated partner or other explicit authorization. The authenticated Ashby `jobPosting.list` API also requires a customer credential with `jobsRead` and can include unlisted roles unless `listedOnly` is set. See the [Greenhouse Job Board API](https://docs.greenhouse.io/job-board.html), [Lever Postings API](https://github.com/lever/postings-api/blob/master/README.md), [Ashby Public Job Postings API](https://developers.ashbyhq.com/docs/public-job-posting-api), [Ashby integration guidance](https://developers.ashbyhq.com/docs/integration-partners), and [Ashby jobPosting.list reference](https://developers.ashbyhq.com/reference/jobpostinglist).
 
 ## Phased implementation
 
 1. **Foundation (implemented initial slice):** monorepo skeleton, settings, SQLAlchemy models/migration baseline, auth, editable profile, resume upload/text extraction, Docker, environment template, docs, first dashboard route.
 2. **Intelligence (in progress):** manual job import and owner-scoped deduplication, deterministic job skill/experience extraction, literal overlap matching, eligibility review warnings, persisted explanations, initial import/match UI and tests. Remaining: structured resume parse review, richer requirement extraction, configurable weights, semantic retrieval.
-3. **Generation:** provenance-aware cover letters and tailored DOCX/PDF/LaTeX, comparison report, factual validation and editable artifacts.
-4. **Discovery:** manual import, dedupe, authorised Greenhouse/Lever/Ashby adapters, search preferences and resilient scheduled ingestion.
+3. **Generation (initial slice implemented):** job-linked resume drafts, provenance-aware cover letters and answers, DOCX/PDF/LaTeX artifacts, and comparison reports. Resume wording stays unchanged; recognized sections may be reordered using literal job keyword overlap. Remaining: verified structured resume facts, richer factual validation, answer editing/verification, cover-letter file export, and LLM-backed rewriting.
+4. **Discovery (in progress):** manual import, owner-scoped source registry, published Greenhouse and Lever adapters, bounded fetches, external-ID deduplication, manual-import reconciliation, local search filters, and closed/last-seen tracking after complete syncs. Remaining: configurable preferences, background scheduling/retries, other official sources, and Ashby through a dedicated partner or explicit authorization.
 5. **Automation:** Playwright worker, ATS adapter interface, isolated encrypted sessions, form mapping, validation, screenshot capture, stop/resume checkpoints.
 6. **Approval and tracking:** immutable preview/hash, explicit approval gate, evidence-backed submit transition, duplicate prevention, event timeline, notifications.
 7. **Analytics and production readiness:** charts, audit/security review, rate limiting, CI, monitoring, backups, deployment and end-to-end verification.

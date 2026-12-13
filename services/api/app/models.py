@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, String, Text, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -55,17 +55,41 @@ class Resume(Base):
 
 class Job(Base):
     __tablename__ = "jobs"
-    __table_args__ = (UniqueConstraint("user_id", "fingerprint", name="uq_job_owner_fingerprint"),)
+    __table_args__ = (UniqueConstraint("source_id", "external_id", name="uq_jobs_source_external"),
+                      Index("uq_manual_job_owner_fingerprint", "user_id", "fingerprint", unique=True,
+                            postgresql_where=text("external_id IS NULL AND source_id IS NULL")))
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     title: Mapped[str] = mapped_column(String(250))
     company: Mapped[str] = mapped_column(String(250))
     location: Mapped[str | None] = mapped_column(String(250))
     url: Mapped[str | None] = mapped_column(String(2048))
+    external_id: Mapped[str | None] = mapped_column(String(255))
+    source_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("job_sources.id", ondelete="SET NULL"), index=True)
     description: Mapped[str] = mapped_column(Text)
     fingerprint: Mapped[str] = mapped_column(String(64))
     requirements: Mapped[dict] = mapped_column(JSONB, default=dict)
     source_type: Mapped[str] = mapped_column(String(30), default="manual")
+    workplace_type: Mapped[str | None] = mapped_column(String(30))
+    employment_type: Mapped[str | None] = mapped_column(String(60))
+    posted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    is_open: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+
+
+class JobSource(Base):
+    __tablename__ = "job_sources"
+    __table_args__ = (UniqueConstraint("user_id", "provider", "board_token", name="uq_job_source_owner_board"),)
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    provider: Mapped[str] = mapped_column(String(30))
+    board_token: Mapped[str] = mapped_column(String(200))
+    display_name: Mapped[str] = mapped_column(String(250))
+    region: Mapped[str] = mapped_column(String(10), default="global")
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    last_sync_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_error_code: Mapped[str | None] = mapped_column(String(40))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
 
 
@@ -78,4 +102,43 @@ class JobMatchScore(Base):
     score: Mapped[int | None]
     result: Mapped[dict] = mapped_column(JSONB, default=dict)
     algorithm_version: Mapped[str] = mapped_column(String(40), default="explicit_v1")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+
+
+class TailoredResume(Base):
+    __tablename__ = "tailored_resumes"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    job_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("jobs.id", ondelete="CASCADE"), index=True)
+    source_resume_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("resumes.id", ondelete="CASCADE"))
+    docx_key: Mapped[str] = mapped_column(String(500))
+    pdf_key: Mapped[str] = mapped_column(String(500))
+    latex_key: Mapped[str] = mapped_column(String(500))
+    comparison: Mapped[dict] = mapped_column(JSONB, default=dict)
+    content_hash: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+
+
+class CoverLetter(Base):
+    __tablename__ = "cover_letters"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    job_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("jobs.id", ondelete="CASCADE"), index=True)
+    source_resume_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("resumes.id", ondelete="CASCADE"))
+    content: Mapped[str] = mapped_column(Text)
+    tone: Mapped[str] = mapped_column(String(30), default="professional")
+    provenance: Mapped[dict] = mapped_column(JSONB, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+
+
+class ApplicationAnswer(Base):
+    __tablename__ = "application_answers"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    job_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("jobs.id", ondelete="CASCADE"), index=True)
+    question: Mapped[str] = mapped_column(Text)
+    answer: Mapped[str] = mapped_column(Text)
+    source_facts: Mapped[dict] = mapped_column(JSONB, default=dict)
+    needs_candidate_input: Mapped[bool] = mapped_column(Boolean, default=False)
+    verified_by_user_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)

@@ -10,7 +10,7 @@ Requirements: Docker Compose. Copy `.env.example` to `.env`, set a strong `APP_S
 docker compose up --build
 ```
 
-API docs: http://localhost:8000/docs. Web: http://localhost:3000. The first phase currently provides the API foundation; product workflows are delivered in the phases described in [ARCHITECTURE.md](ARCHITECTURE.md). Optional AI and job-provider credentials are not needed for manual profile/resume setup.
+API docs: http://localhost:8000/docs. Web: http://localhost:3000. Current workflows include account setup, profile/resume upload, manual job import, Greenhouse and Lever public board sync, explainable matching, and job-linked document drafts. Generated resume wording is preserved while recognized sections can be reordered using literal job keywords. See [ARCHITECTURE.md](ARCHITECTURE.md) for implemented scope and remaining phases.
 
 ## Safety and data
 
