@@ -2,6 +2,7 @@ import hashlib
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pymupdf as fitz
 from docx import Document
@@ -15,10 +16,11 @@ from sqlalchemy.orm import Session
 from app.core import settings
 from app.db import get_db
 from app.intelligence import calculate_match, extract_job_requirements
+from app.automation import inspect_and_prepare, provider_for_url
 from app.generation import draft_answer, make_cover_letter, tailor_text, write_docx, write_latex, write_pdf
-from app.job_schemas import AnswerEdit, CandidateSkillsPatch, GenerateAnswers, GenerateDocuments, JobImport, JobSourceCreate
+from app.job_schemas import AnswerEdit, ApplicationCreate, CandidateSkillsPatch, GenerateAnswers, GenerateDocuments, JobImport, JobSourceCreate, PrepareApplication
 from app.job_sources import ADAPTERS, JobSourceError
-from app.models import ApplicationAnswer, CandidateProfile, CoverLetter, Job, JobMatchScore, JobSource, Resume, TailoredResume, User
+from app.models import Application, ApplicationAnswer, ApplicationEvent, AutomationTask, BrowserSession, CandidateProfile, CoverLetter, Job, JobMatchScore, JobSource, Resume, TailoredResume, User
 from app.schemas import Credentials, ProfileOut, ProfilePatch, TokenOut, UserOut
 from app.security import current_user, encode_token, password_hash
 
@@ -426,3 +428,136 @@ def edit_application_answer(answer_id: uuid.UUID, payload: AnswerEdit,
     return {"id": str(item.id), "question": item.question, "answer": item.answer,
             "verified_by_user": item.verified_by_user_at is not None,
             "needs_candidate_input": item.needs_candidate_input}
+
+
+@app.post("/api/v1/applications", status_code=201)
+def create_application(payload: ApplicationCreate, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    job = db.scalar(select(Job).where(Job.id == payload.job_id, Job.user_id == user.id))
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    if db.scalar(select(Application.id).where(Application.user_id == user.id, Application.job_id == job.id)):
+        raise HTTPException(status_code=409, detail="An application record already exists for this job")
+    application = Application(user_id=user.id, job_id=job.id, mode="prepare", status="discovered")
+    db.add(application)
+    db.flush()
+    db.add(ApplicationEvent(application_id=application.id, event_type="application_created", details={"mode": "prepare"}))
+    db.commit()
+    db.refresh(application)
+    return {"id": str(application.id), "job_id": str(job.id), "status": application.status, "mode": application.mode}
+
+
+@app.get("/api/v1/applications")
+def list_applications(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    rows = db.scalars(select(Application).where(Application.user_id == user.id).order_by(Application.updated_at.desc())).all()
+    result = []
+    for application in rows:
+        job = db.get(Job, application.job_id)
+        result.append({"id": str(application.id), "job_id": str(application.job_id),
+            "company": job.company if job else "", "title": job.title if job else "",
+            "status": application.status, "mode": application.mode,
+            "updated_at": application.updated_at.isoformat()})
+    return {"items": result}
+
+
+@app.post("/api/v1/applications/{application_id}/prepare")
+async def prepare_application(application_id: uuid.UUID, payload: PrepareApplication,
+                              user: User = Depends(current_user), db: Session = Depends(get_db)):
+    application = db.scalar(select(Application).where(Application.id == application_id, Application.user_id == user.id))
+    if not application:
+        raise HTTPException(status_code=404, detail="Application not found")
+    job = db.scalar(select(Job).where(Job.id == application.job_id, Job.user_id == user.id))
+    if not job or not job.url:
+        raise HTTPException(status_code=422, detail="This job has no application URL; add one before preparation")
+    tailored = db.scalar(select(TailoredResume).where(TailoredResume.id == payload.tailored_resume_id,
+        TailoredResume.user_id == user.id, TailoredResume.job_id == job.id))
+    if not tailored:
+        raise HTTPException(status_code=404, detail="Job-linked tailored resume not found")
+    cover_letter = None
+    if payload.cover_letter_id:
+        cover_letter = db.scalar(select(CoverLetter).where(CoverLetter.id == payload.cover_letter_id,
+            CoverLetter.user_id == user.id, CoverLetter.job_id == job.id))
+        if not cover_letter:
+            raise HTTPException(status_code=404, detail="Job-linked cover letter not found")
+    profile = db.scalar(select(CandidateProfile).where(CandidateProfile.user_id == user.id))
+    if not profile:
+        raise HTTPException(status_code=422, detail="Complete your candidate profile before preparation")
+    resume_path = settings.upload_dir / tailored.docx_key
+    if not resume_path.is_file():
+        raise HTTPException(status_code=404, detail="Tailored resume file not found")
+    browser_session = db.scalar(select(BrowserSession).where(BrowserSession.application_id == application.id))
+    encrypted_state = None
+    if (browser_session and browser_session.expires_at > datetime.now(timezone.utc)
+            and provider_for_url(browser_session.origin) == provider_for_url(job.url)):
+        encrypted_state = browser_session.encrypted_state
+    task = AutomationTask(application_id=application.id, state="running", checkpoint={"stage": "opening_application", "submission_performed": False})
+    db.add(task)
+    db.commit()
+    db.refresh(task)
+    screenshot_key = Path(str(user.id)) / "automation" / str(task.id) / "preview.png"
+    screenshot_path = settings.upload_dir / screenshot_key
+    result = await inspect_and_prepare(job.url, profile, resume_path, screenshot_path, encrypted_state)
+    state_blob = result.pop("encrypted_storage_state", None)
+    if state_blob:
+        origin = urlsplit(result.get("final_url") or job.url).netloc
+        expiry = datetime.now(timezone.utc) + timedelta(hours=12)
+        if browser_session:
+            browser_session.origin = origin
+            browser_session.encrypted_state = state_blob
+            browser_session.expires_at = expiry
+        else:
+            db.add(BrowserSession(application_id=application.id, origin=origin,
+                                  encrypted_state=state_blob, expires_at=expiry))
+    task.state = result["state"]
+    task.error_code = result.get("error_code")
+    task.screenshot_key = str(screenshot_key) if result.get("screenshot_captured") else None
+    task.form_snapshot = result
+    task.checkpoint = {"stage": "stopped_before_submission", "submission_performed": False,
+                       "human_assistance_required": result["state"] != "ready_for_review"}
+    application.tailored_resume_id = tailored.id
+    application.cover_letter_id = cover_letter.id if cover_letter else None
+    application.status = "application_prepared" if result["state"] == "ready_for_review" else "awaiting_human"
+    application.form_snapshot = result
+    db.add(ApplicationEvent(application_id=application.id,
+        event_type="application_prepared" if application.status == "application_prepared" else "human_assistance_required",
+        details={"automation_task_id": str(task.id), "state": task.state,
+                 "submission_performed": False, "error_code": task.error_code}))
+    db.commit()
+    return {"application_id": str(application.id), "task_id": str(task.id), "status": application.status,
+            "task_state": task.state, "preview": result,
+            "screenshot_url": f"/api/v1/applications/{application.id}/screenshot" if task.screenshot_key else None,
+            "submission_performed": False}
+
+
+@app.get("/api/v1/applications/{application_id}/preview")
+def application_preview(application_id: uuid.UUID, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    application = db.scalar(select(Application).where(Application.id == application_id, Application.user_id == user.id))
+    if not application:
+        raise HTTPException(status_code=404, detail="Application not found")
+    tasks = db.scalars(select(AutomationTask).where(AutomationTask.application_id == application.id)
+                       .order_by(AutomationTask.created_at.desc())).all()
+    job = db.get(Job, application.job_id)
+    return {"id": str(application.id), "job": {"id": str(job.id), "company": job.company,
+            "title": job.title, "url": job.url} if job else None,
+            "status": application.status, "mode": application.mode,
+            "tailored_resume_id": str(application.tailored_resume_id) if application.tailored_resume_id else None,
+            "cover_letter_id": str(application.cover_letter_id) if application.cover_letter_id else None,
+            "form_snapshot": application.form_snapshot,
+            "tasks": [{"id": str(task.id), "state": task.state, "error_code": task.error_code,
+                       "checkpoint": task.checkpoint, "screenshot_available": bool(task.screenshot_key),
+                       "created_at": task.created_at.isoformat()} for task in tasks],
+            "submission_performed": False}
+
+
+@app.get("/api/v1/applications/{application_id}/screenshot")
+def application_screenshot(application_id: uuid.UUID, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    application = db.scalar(select(Application).where(Application.id == application_id, Application.user_id == user.id))
+    if not application:
+        raise HTTPException(status_code=404, detail="Application not found")
+    task = db.scalar(select(AutomationTask).where(AutomationTask.application_id == application.id,
+        AutomationTask.screenshot_key.is_not(None)).order_by(AutomationTask.created_at.desc()))
+    if not task or not task.screenshot_key:
+        raise HTTPException(status_code=404, detail="Application screenshot not found")
+    path = (settings.upload_dir / task.screenshot_key).resolve()
+    if settings.upload_dir.resolve() not in path.parents or not path.is_file():
+        raise HTTPException(status_code=404, detail="Application screenshot not found")
+    return FileResponse(path, media_type="image/png", filename="application-preview.png")

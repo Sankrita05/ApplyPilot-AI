@@ -63,10 +63,10 @@ All identifiers are UUID; mutable records have `created_at`/`updated_at` UTC tim
 | `job_match_scores` | user_id, job_id, score 0–100, components JSONB, warnings JSONB, algorithm_version; unique(user_id, job_id, algorithm_version) |
 | `tailored_resumes` | user_id, job_id, source_resume_version_id, artifact keys (PDF/DOCX/LaTeX), comparison JSONB, content hash |
 | `cover_letters` | user_id, job_id, source profile/resume version, content, tone, provenance JSONB |
-| `application_answers` | user_id, job_id, question, answer, source facts JSONB, verified_by_user_at |
+| `application_answers` | user_id, job_id, application_id nullable FK, question, answer, source facts JSONB, verified_by_user_at |
 | `applications` | user_id, job_id, status enum, tailored_resume_id, cover_letter_id, submitted_at, evidence key, follow_up_at; unique(user_id, job_id) by default |
 | `application_events` | application_id, actor, event_type, from/to status, details JSONB, created_at |
-| `browser_sessions` | user_id, encrypted storage reference, ATS type, expiry, state; no raw auth state in DB |
+| `browser_sessions` | application_id unique, ATS origin, encrypted Playwright storage state, expiry; no raw auth state in DB |
 | `automation_tasks` | application_id, state, retry_count, checkpoint JSONB, error_code, timestamps |
 | `approval_requests` | application_id, snapshot_hash, snapshot JSONB, requested_at, expires_at, approved_at, consumed_at; one unconsumed approval per application |
 | `notifications` | user_id, kind, payload JSONB, read_at, created_at |
@@ -119,7 +119,7 @@ PostgreSQL + pgvector (optional at first), Redis + Celery, private object storag
 2. **Intelligence (in progress):** manual job import and owner-scoped deduplication, deterministic job skill/experience extraction, literal overlap matching, eligibility review warnings, persisted explanations, initial import/match UI and tests. Remaining: structured resume parse review, richer requirement extraction, configurable weights, semantic retrieval.
 3. **Generation (initial slice implemented):** job-linked resume drafts, provenance-aware cover letters and answers, DOCX/PDF/LaTeX artifacts, and comparison reports. Resume wording stays unchanged; recognized sections may be reordered using literal job keyword overlap. Remaining: verified structured resume facts, richer factual validation, answer editing/verification, cover-letter file export, and LLM-backed rewriting.
 4. **Discovery (in progress):** manual import, owner-scoped source registry, published Greenhouse and Lever adapters, bounded fetches, external-ID deduplication, manual-import reconciliation, local search filters, and closed/last-seen tracking after complete syncs. Remaining: configurable preferences, background scheduling/retries, other official sources, and Ashby through a dedicated partner or explicit authorization.
-5. **Automation:** Playwright worker, ATS adapter interface, isolated encrypted sessions, form mapping, validation, screenshot capture, stop/resume checkpoints.
+5. **Automation (initial prepare-only slice implemented):** supported HTTPS ATS host guard (Greenhouse, Lever, Ashby, Workday), verified identity field mapping, tailored resume upload, required-field checks, screenshots, encrypted browser state, and persisted task checkpoints. It stops for unsupported redirects, verification gates, required unknown fields, and unsupported controls. There is deliberately no submit endpoint in this phase. Remaining: background worker, richer ATS-specific adapters, candidate-provided answer mapping, review UI completeness, and explicit approval plus evidence-backed submission.
 6. **Approval and tracking:** immutable preview/hash, explicit approval gate, evidence-backed submit transition, duplicate prevention, event timeline, notifications.
 7. **Analytics and production readiness:** charts, audit/security review, rate limiting, CI, monitoring, backups, deployment and end-to-end verification.
 

@@ -52,3 +52,13 @@ class GenerateAnswers(BaseModel):
 class AnswerEdit(BaseModel):
     answer: str = Field(max_length=10000)
     verified: bool = False
+
+
+class ApplicationCreate(BaseModel):
+    job_id: UUID
+    mode: Literal["prepare"] = "prepare"
+
+
+class PrepareApplication(BaseModel):
+    tailored_resume_id: UUID
+    cover_letter_id: UUID | None = None

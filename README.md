@@ -10,7 +10,7 @@ Requirements: Docker Compose. Copy `.env.example` to `.env`, set a strong `APP_S
 docker compose up --build
 ```
 
-API docs: http://localhost:8000/docs. Web: http://localhost:3000. Current workflows include account setup, profile/resume upload, manual job import, Greenhouse and Lever public board sync, explainable matching, and job-linked document drafts. Generated resume wording is preserved while recognized sections can be reordered using literal job keywords. See [ARCHITECTURE.md](ARCHITECTURE.md) for implemented scope and remaining phases.
+API docs: http://localhost:8000/docs. Web: http://localhost:3000. Current workflows include account setup, profile/resume upload, manual job import, Greenhouse and Lever public board sync, explainable matching, job-linked document drafts, and prepare-only browser automation for supported ATS URLs. Browser preparation fills only candidate facts explicitly marked verified, attaches the tailored resume where the upload field is clearly labelled, captures a preview screenshot, and stops on required unknown fields or verification gates. This phase has no submission endpoint; applications are never submitted by this automation. Generated resume wording is preserved while recognized sections can be reordered using literal job keywords. See [ARCHITECTURE.md](ARCHITECTURE.md) for implemented scope and remaining phases.
 
 ## Safety and data
 

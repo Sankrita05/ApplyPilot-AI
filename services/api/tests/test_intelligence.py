@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from app.intelligence import calculate_match, extract_job_requirements
 from app.generation import draft_answer, make_cover_letter, tailor_text, write_latex, write_pdf
 from app.job_sources import _provider_http_error, parse_greenhouse, parse_lever
+from app.automation import detect_human_gate, map_candidate_fact, provider_for_url
 
 
 class RequirementExtractionTests(unittest.TestCase):
@@ -109,6 +110,26 @@ class ProviderAdapterParsingTests(unittest.TestCase):
         error = _provider_http_error(SimpleNamespace(status_code=429))
         self.assertEqual(error.code, "provider_rate_limited")
         self.assertEqual(error.status_code, 429)
+
+
+class AutomationSafetyTests(unittest.TestCase):
+    def test_only_supported_https_ats_hosts_are_accepted(self):
+        self.assertEqual(provider_for_url("https://boards.greenhouse.io/acme/jobs/1"), "greenhouse")
+        self.assertEqual(provider_for_url("https://jobs.eu.lever.co/acme/123"), "lever")
+        self.assertIsNone(provider_for_url("http://jobs.lever.co/acme/123"))
+        self.assertIsNone(provider_for_url("https://greenhouse.io.attacker.invalid/job"))
+        self.assertIsNone(provider_for_url("https://company.example/careers"))
+
+    def test_candidate_facts_fill_only_when_verified(self):
+        profile = SimpleNamespace(verified_fields={"email": True, "full_name": False},
+                                  email="person@example.test", full_name="Candidate Name", phone=None, location=None)
+        self.assertEqual(map_candidate_fact("Email address", "email", profile), ("email", "person@example.test"))
+        self.assertEqual(map_candidate_fact("Full name", "text", profile), (None, None))
+
+    def test_captcha_mfa_and_login_are_human_gates(self):
+        self.assertEqual(detect_human_gate("Verify you are human", False, []), "verification_required")
+        self.assertEqual(detect_human_gate("Enter your verification code", False, []), "mfa_required")
+        self.assertEqual(detect_human_gate("Please sign in", False, []), "authentication_required")
 
 
 if __name__ == "__main__":

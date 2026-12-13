@@ -10,8 +10,9 @@ type Job = {
 };
 type Resume = { id: string; filename: string };
 type Source = { id: string; provider: string; display_name: string; region: string; last_sync_at?: string | null; last_error_code?: string | null };
-type Generated = { downloads: Record<string, string>; comparison: { tailored_sections: string[]; missing_job_keywords: string[] }; cover_letter: { content: string } };
+type Generated = { tailored_resume_id: string; cover_letter_id: string; downloads: Record<string, string>; comparison: { tailored_sections: string[]; missing_job_keywords: string[] }; cover_letter: { content: string } };
 type AnswerDraft = { id: string; question: string; answer: string; needs_candidate_input: boolean; verified_by_user: boolean };
+type Prepared = { application_id: string; status: string; task_state: string; preview: { title: string; final_url: string; fields: Array<{ label: string; mapped_to: string | null; filled: boolean; required: boolean; candidate_value?: string | null }>; warnings: string[]; required_missing: string[] }; screenshot_url?: string | null };
 
 export default function JobsPage() {
   const [jobs, setJobs] = useState<Job[]>([]);
@@ -20,6 +21,7 @@ export default function JobsPage() {
   const [resumeId, setResumeId] = useState("");
   const [generated, setGenerated] = useState<Record<string, Generated>>({});
   const [answers, setAnswers] = useState<Record<string, AnswerDraft[]>>({});
+  const [prepared, setPrepared] = useState<Record<string, Prepared>>({});
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
 
@@ -113,6 +115,24 @@ export default function JobsPage() {
     } catch (e) { setError(e instanceof Error ? e.message : "Answer generation failed"); }
   }
 
+  async function prepareApplication(job: Job) {
+    try {
+      let docs = generated[job.id];
+      if (!docs) {
+        if (!resumeId) { setError("Upload a resume and generate job-linked documents first."); return; }
+        docs = await request(`/jobs/${job.id}/documents`, { method: "POST", body: JSON.stringify({ resume_id: resumeId, tone: "professional" }) });
+        setGenerated(current => ({ ...current, [job.id]: docs! }));
+      }
+      const existing = await request("/applications");
+      let application = existing.items.find((item: { job_id: string }) => item.job_id === job.id);
+      if (!application) application = await request("/applications", { method: "POST", body: JSON.stringify({ job_id: job.id, mode: "prepare" }) });
+      const result = await request(`/applications/${application.id}/prepare`, { method: "POST", body: JSON.stringify({ tailored_resume_id: docs.tailored_resume_id, cover_letter_id: docs.cover_letter_id }) });
+      setPrepared(current => ({ ...current, [job.id]: result }));
+      setMessage(result.status === "application_prepared" ? "Form prepared for review. Nothing was submitted." : "Automation paused for human assistance. Nothing was submitted.");
+      setError("");
+    } catch (e) { setError(e instanceof Error ? e.message : "Application preparation failed"); }
+  }
+
   function editAnswer(jobId: string, answerId: string, answer: string) {
     setAnswers(current => ({ ...current, [jobId]: (current[jobId] ?? []).map(item =>
       item.id === answerId ? { ...item, answer, verified_by_user: false } : item) }));
@@ -177,6 +197,7 @@ export default function JobsPage() {
           {resumes.length > 0 && <select value={resumeId} onChange={e => setResumeId(e.target.value)} aria-label="Resume to tailor">{resumes.map(resume => <option key={resume.id} value={resume.id}>{resume.filename}</option>)}</select>}
           <button className="button" onClick={() => generateDocuments(job.id)}>Generate documents</button>
           <button className="button secondary" onClick={() => draftAnswers(job.id)}>Draft application answers</button>
+          {job.url && <button className="button" onClick={() => prepareApplication(job)}>Prepare form</button>}
           {job.url && <a className="inline-link" href={job.url} target="_blank" rel="noreferrer">Open application page</a>}
         </div>
         {generated[job.id] && <div className="generated"><strong>Review generated drafts</strong>
@@ -189,6 +210,7 @@ export default function JobsPage() {
           <div className="answer-actions"><span className={item.verified_by_user ? "verified-label" : "muted"}>{item.verified_by_user ? "Verified by you" : item.needs_candidate_input ? "Candidate input needed" : "Review required"}</span>
             <button className="button secondary" onClick={() => verifyAnswer(job.id, item)} disabled={!item.answer.trim()}>Save &amp; verify</button></div>
         </div>)}</div>}
+        {prepared[job.id] && <div className="generated"><strong>Application form preview — stopped before submission</strong><p className="muted">{prepared[job.id].preview.title} · {prepared[job.id].task_state}</p>{prepared[job.id].screenshot_url && <a className="inline-link" href={`${apiOrigin}${prepared[job.id].screenshot_url}`} target="_blank" rel="noreferrer">View completed-form screenshot</a>}{prepared[job.id].preview.warnings.map(warning => <p className="alert" key={warning}>{warning}</p>)}<ul className="mapped-fields">{prepared[job.id].preview.fields.map((field, index) => <li key={`${field.label}-${index}`}><span>{field.label || "Unnamed field"}</span><span className="muted">{field.filled ? `Filled ${field.mapped_to}: ${field.candidate_value ?? "document attached"}` : field.required ? "Required; human input needed" : "Left blank"}</span></li>)}</ul></div>}
       </article>)}
     </section>
   </main>;
