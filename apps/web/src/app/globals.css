@@ -1,0 +1,41 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root { color-scheme: light; }
+* { box-sizing: border-box; }
+body { margin: 0; background: #f5f8f9; color: #10283f; font-family: Arial, Helvetica, sans-serif; }
+a { color: inherit; text-decoration: none; }
+.shell { display: grid; grid-template-columns: 244px minmax(0, 1fr); min-height: 100vh; }
+.sidebar { background: white; border-right: 1px solid #e7edef; padding: 28px 18px; }
+.brand { font-size: 19px; font-weight: 750; letter-spacing: -.5px; padding: 0 12px 34px; }
+.brand span { color: #078b83; }
+.nav { display: grid; gap: 6px; }
+.nav a { color: #647783; padding: 11px 12px; border-radius: 10px; font-size: 14px; }
+.nav a.active, .nav a:hover { color: #087e78; background: #eaf7f5; }
+.nav-disabled { color:#a1adb3; padding:11px 12px; border-radius:10px; font-size:14px; cursor:default; }
+.main { padding: 34px clamp(22px, 4vw, 58px); max-width: 1600px; width: 100%; margin: auto; }
+.topline { display:flex; justify-content:space-between; align-items:center; margin-bottom: 34px; color:#6c7d87; font-size:14px; }
+.eyebrow { color:#078b83; font-size:12px; letter-spacing:.1em; text-transform:uppercase; font-weight:700; }
+h1 { font-size: clamp(27px,3vw,36px); letter-spacing:-1.2px; margin:10px 0 8px; }
+.muted { color:#72828b; }
+.grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:16px; margin:28px 0; }
+.card { background:#fff; border:1px solid #e7edef; border-radius:16px; padding:21px; box-shadow:0 12px 32px rgba(16,40,63,.035); }
+.metric { font-size:29px; font-weight:700; letter-spacing:-1px; margin:16px 0 6px; }
+.section-title { font-size:17px; font-weight:700; margin:0 0 18px; }
+.empty { border:1px dashed #cdd9dc; background:#fbfdfd; border-radius:13px; padding:28px; color:#74848d; text-align:center; }
+.pill { color:#087e78; background:#eaf7f5; border-radius:99px; padding:7px 10px; font-size:12px; }
+.button { border:0; border-radius:10px; padding:12px 17px; background:#078b83; color:white; font-weight:700; cursor:pointer; font-size:14px; }
+.button:hover { background:#06766f; }.button:disabled { opacity:.65; cursor:wait; }.button.secondary { background:#eaf7f5;color:#087e78; }
+label { display:grid; gap:7px; color:#405765; font-size:13px; font-weight:650; }
+input, textarea { width:100%; border:1px solid #d9e2e5; background:#fff; border-radius:9px; padding:11px 12px; color:#10283f; font:inherit; font-weight:400; }
+input:focus, textarea:focus { outline:2px solid #8bd6cb; border-color:#078b83; }
+.form-grid { display:grid; grid-template-columns:1fr 1fr; gap:16px; }.form-grid .wide { grid-column:1/-1; }
+.upload-row { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }.upload-row input { max-width:390px; }
+.resume-list { padding:0; list-style:none; }.resume-list li { display:flex; justify-content:space-between; gap:18px; padding:14px 0; border-top:1px solid #edf1f2; }
+.alert,.success { padding:12px 14px; border-radius:10px; background:#fff0ee; color:#9f2d24; }.success { background:#eaf7f5; color:#087e78; }
+.job-card { margin:12px 0; }.job-header { display:flex; justify-content:space-between; align-items:flex-start; }.job-header h3 { margin:0; font-size:18px; }.job-header p { margin:7px 0; }
+.score { font-size:24px; font-weight:750; color:#087e78; }.score small { font-size:12px; font-weight:500; }.match-explain { padding:11px 13px; background:#f4f8f8; border-radius:9px; font-size:13px; line-height:1.5; }
+.inline-link { display:inline-block; margin-left:14px; color:#087e78; font-size:14px; }.link-button { color:#087e78; border:0; background:none; cursor:pointer; font:inherit; padding:0; }
+@media (max-width:850px) { .shell { grid-template-columns:1fr; } .sidebar { border-right:0;border-bottom:1px solid #e7edef;padding:14px; } .brand { padding:5px 8px 14px; } .nav { display:flex; overflow:auto; } .nav a { white-space:nowrap; } .grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+@media (max-width:500px) { .grid { grid-template-columns:1fr 1fr; gap:9px; } .card { padding:15px; } .main { padding:22px 15px; } }
